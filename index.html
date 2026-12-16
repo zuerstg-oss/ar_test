@@ -13,13 +13,31 @@
       position: fixed; inset: 0; display: flex; flex-direction: column;
       align-items: center; justify-content: center; padding: 24px; text-align: center;
       background: linear-gradient(135deg, #1e293b, #0f172a); z-index: 100;
+      overflow-y: auto;
     }
-    #start-screen h1 { font-size: 22px; margin-bottom: 12px; }
-    #start-screen p { font-size: 14px; color: #cbd5e1; line-height: 1.6; margin-bottom: 24px; }
+    #start-screen h1 { font-size: 22px; margin-bottom: 10px; }
+    #start-screen p { font-size: 14px; color: #cbd5e1; line-height: 1.6; margin-bottom: 18px; }
     .btn-primary {
       background: #2563eb; color: white; border: none; padding: 14px 28px;
       font-size: 16px; font-weight: bold; border-radius: 8px; cursor: pointer;
     }
+
+    /* スタート画面内の事前アップロード枠 */
+    .pre-upload-card {
+      width: 100%; max-width: 360px; margin-bottom: 20px; padding: 12px;
+      background: rgba(30, 41, 59, 0.85); border: 1px dashed #64748b;
+      border-radius: 10px; text-align: center;
+    }
+
+    /* 非アクティブ復帰用の全画面オーバーレイ（XR切断時） */
+    #resume-screen {
+      display: none; position: fixed; inset: 0; z-index: 200;
+      background: rgba(15, 23, 42, 0.94); backdrop-filter: blur(8px);
+      flex-direction: column; align-items: center; justify-content: center;
+      padding: 24px; text-align: center;
+    }
+    #resume-screen h2 { font-size: 20px; color: #38bdf8; margin-bottom: 10px; }
+    #resume-screen p { font-size: 14px; color: #cbd5e1; line-height: 1.6; margin-bottom: 20px; }
 
     /* AR実行中のオーバーレイUI（dom-overlay） */
     #ar-overlay {
@@ -96,7 +114,7 @@
       display: inline-block; padding: 6px 12px; background: #0284c7;
       color: #fff; border-radius: 6px; font-weight: bold; font-size: 12px;
     }
-    #glb-file-input { display: none; }
+    .hidden-file-input { display: none; }
 
     /* 位置移動＆距離表示コントロール（STEP3） */
     .control-grid {
@@ -144,8 +162,29 @@
       2. 配置する建物（GLB）を選択またはアップロード<br>
       3. 原寸大で位置調整と境界までの距離を確認
     </p>
+
+    <!-- カメラ起動前の事前GLBアップロード -->
+    <div class="pre-upload-card">
+      <label for="pre-glb-file-input" class="upload-label">
+        <span class="upload-btn-badge">＋ 事前に端末から .glb を読み込む（任意）</span>
+        <span id="pre-upload-status" style="font-size:11px; color:#94a3b8;">※AR起動中のファイル選択でも自動復帰できます</span>
+      </label>
+      <input type="file" id="pre-glb-file-input" class="hidden-file-input" accept=".glb,model/gltf-binary">
+    </div>
+
     <button id="start-ar-btn" class="btn-primary">ARカメラを起動する</button>
     <p id="error-msg" style="color:#f87171; font-size:12px; margin-top:12px;"></p>
+  </div>
+
+  <!-- 非アクティブ（ファイル選択・別アプリ切替）からの復帰画面 -->
+  <div id="resume-screen">
+    <h2>ARカメラが一時停止しました</h2>
+    <p id="resume-desc">
+      ファイル選択や別画面への切り替えによりカメラが停止しました。<br>
+      設定した土地・建物データは保持されています。
+    </p>
+    <button id="resume-ar-btn" class="btn-primary">元の画面に戻ってARを再開</button>
+    <p id="resume-error-msg" style="color:#f87171; font-size:12px; margin-top:12px;"></p>
   </div>
 
   <!-- ARオーバーレイUI -->
@@ -194,7 +233,7 @@
             <span class="upload-btn-badge">＋ 端末から .glb をアップロード</span>
             <span id="upload-status-text" style="font-size:11px; color:#94a3b8;">タップしてファイル選択（PCはドラッグ＆ドロップ可）</span>
           </label>
-          <input type="file" id="glb-file-input" accept=".glb,model/gltf-binary">
+          <input type="file" id="glb-file-input" class="hidden-file-input" accept=".glb,model/gltf-binary">
         </div>
 
         <div class="model-list" id="preset-models"></div>
@@ -261,6 +300,8 @@
     let reticle;
     let hitTestSource = null;
     let hitTestSourceRequested = false;
+    let isSessionActive = false;
+    let hasStartedOnce = false;
 
     // アプリ状態管理
     let currentStep = 1; // 1: 土地セット, 2: 建物選択, 3: 完成表示
@@ -278,12 +319,10 @@
     // 土地基準のオフセットとスケール管理
     let landCenter = new THREE.Vector3();
     let landBaseAngle = 0;
-    // offsetRight: 右辺方向が正(+), 左辺方向が負(-)
-    // offsetBack:  奥辺方向が正(+), 手前辺方向が負(-)
     let buildingOffset = { right: 0, back: 0 };
     let uniformScale = 1.0;
 
-    // 建物のローカル底面4隅（モデル読み込み時に計算して保持）
+    // 建物のローカル底面4隅
     let localBaseCorners = [];
 
     // AR空間上の距離ラベル（スプライト）
@@ -298,6 +337,7 @@
 
     // DOM要素
     const startScreen = document.getElementById('start-screen');
+    const resumeScreen = document.getElementById('resume-screen');
     const arOverlay = document.getElementById('ar-overlay');
     const stepTitle = document.getElementById('step-title');
     const stepInstruction = document.getElementById('step-instruction');
@@ -331,13 +371,21 @@
       reticle.visible = false;
       scene.add(reticle);
 
-      // AR起動ボタン処理
-      document.getElementById('start-ar-btn').addEventListener('click', startAR);
+      // AR起動・再開ボタン処理
+      document.getElementById('start-ar-btn').addEventListener('click', () => startAR(false));
+      document.getElementById('resume-ar-btn').addEventListener('click', () => startAR(true));
 
       // 画面タップ（WebXRのselectイベント）でピンを打つ
       const controller = renderer.xr.getController(0);
       controller.addEventListener('select', onSelect);
       scene.add(controller);
+
+      // ページがバックグラウンドから戻った際に復帰画面を確実に表示
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && hasStartedOnce && !isSessionActive) {
+          showResumeScreen();
+        }
+      });
 
       initGlbModelList();
       setupFileUpload();
@@ -345,17 +393,29 @@
       setupTouchDragMove();
     }
 
-    // 外部.glbファイルのアップロード処理
+    // XRセッション停止時に復帰画面を表示
+    function showResumeScreen() {
+      arOverlay.style.display = 'none';
+      startScreen.style.display = 'none';
+      resumeScreen.style.display = 'flex';
+      document.getElementById('resume-error-msg').textContent = '';
+    }
+
+    // 外部.glbファイルのアップロード処理（スタート画面・STEP2共通）
     function setupFileUpload() {
       const fileInput = document.getElementById('glb-file-input');
+      const preFileInput = document.getElementById('pre-glb-file-input');
       const dropZone = document.getElementById('glb-drop-zone');
       const statusText = document.getElementById('upload-status-text');
+      const preStatusText = document.getElementById('pre-upload-status');
 
       const handleFile = (file) => {
         if (!file) return;
         if (!file.name.toLowerCase().endsWith('.glb')) {
           statusText.textContent = '⚠ .glb 形式のファイルを選択してください';
           statusText.style.color = '#f87171';
+          preStatusText.textContent = '⚠ .glb 形式のファイルを選択してください';
+          preStatusText.style.color = '#f87171';
           return;
         }
 
@@ -367,6 +427,8 @@
 
         statusText.textContent = `選択中: ${file.name}`;
         statusText.style.color = '#38bdf8';
+        preStatusText.textContent = `読み込み済み: ${file.name}`;
+        preStatusText.style.color = '#38bdf8';
 
         renderModelButtons();
       };
@@ -374,8 +436,14 @@
       fileInput.addEventListener('change', (e) => {
         if (e.target.files && e.target.files[0]) {
           handleFile(e.target.files[0]);
-          // 同じファイルを再度選び直せるようにリセット
           fileInput.value = '';
+        }
+      });
+
+      preFileInput.addEventListener('change', (e) => {
+        if (e.target.files && e.target.files[0]) {
+          handleFile(e.target.files[0]);
+          preFileInput.value = '';
         }
       });
 
@@ -402,7 +470,6 @@
     async function initGlbModelList() {
       const fileSet = new Set(GLB_FILES);
 
-      // サーバーがディレクトリ一覧を返す場合は自動検出して追加
       try {
         const res = await fetch('./');
         if (res.ok) {
@@ -449,9 +516,11 @@
       });
     }
 
-    async function startAR() {
+    async function startAR(isResume = false) {
       if (!navigator.xr) {
-        document.getElementById('error-msg').textContent = 'このブラウザはWebXRに対応していません（Android版Chromeをご利用ください）。';
+        const msg = 'このブラウザはWebXRに対応していません（Android版Chromeをご利用ください）。';
+        document.getElementById('error-msg').textContent = msg;
+        document.getElementById('resume-error-msg').textContent = msg;
         return;
       }
       try {
@@ -460,14 +529,63 @@
           optionalFeatures: ['dom-overlay'],
           domOverlay: { root: arOverlay }
         });
+
+        hitTestSourceRequested = false;
+        hitTestSource = null;
+
+        session.addEventListener('end', () => {
+          isSessionActive = false;
+          hitTestSourceRequested = false;
+          hitTestSource = null;
+          renderer.setAnimationLoop(null);
+          showResumeScreen();
+        });
+
         renderer.xr.setReferenceSpaceType('local');
         await renderer.xr.setSession(session);
 
+        isSessionActive = true;
+        hasStartedOnce = true;
+
         startScreen.style.display = 'none';
+        resumeScreen.style.display = 'none';
         arOverlay.style.display = 'block';
+
+        // 再開時は直前のステップ状態・モデル表示を復元
+        if (isResume) {
+          restoreStateAfterResume();
+        }
+
         renderer.setAnimationLoop(render);
       } catch (e) {
-        document.getElementById('error-msg').textContent = 'AR起動エラー: ' + e.message + '（HTTPS環境か確認してください）';
+        const errMsg = 'AR起動エラー: ' + e.message + '（HTTPS環境か確認してください）';
+        document.getElementById('error-msg').textContent = errMsg;
+        document.getElementById('resume-error-msg').textContent = errMsg;
+      }
+    }
+
+    // 再開時に直前のステップ画面と3Dオブジェクトの状態を復元
+    function restoreStateAfterResume() {
+      document.querySelectorAll('.step-panel').forEach(p => p.classList.remove('active'));
+      document.getElementById(`panel-step${currentStep}`).classList.add('active');
+
+      if (currentStep === 1) {
+        stepTitle.textContent = 'STEP 1 / 3：土地セット';
+        updateLandStatus();
+      } else if (currentStep === 2) {
+        stepTitle.textContent = 'STEP 2 / 3：建物選択';
+        stepInstruction.textContent = '配置したい3D建物データ（GLB）を選択またはアップロードしてください';
+        renderModelButtons();
+      } else if (currentStep === 3) {
+        stepTitle.textContent = 'STEP 3 / 3：完成画面（土地＋建物）';
+        if (buildingModel) {
+          buildingModel.visible = true;
+          updateBuildingTransformAndDistances();
+          setEdgeLabelsVisible(true);
+          stepInstruction.textContent = 'ARカメラを再開しました（位置調整・距離表示を継続中）';
+        } else {
+          placeBuildingOnLand();
+        }
       }
     }
 
@@ -481,7 +599,6 @@
       pos.setFromMatrixPosition(reticle.matrix);
       landPoints.push(pos);
 
-      // 目印の赤いピン（ポール）を地面に立てる
       const pinGeo = new THREE.CylinderGeometry(0.05, 0.05, 0.6, 16);
       pinGeo.translate(0, 0.3, 0);
       const pinMat = new THREE.MeshBasicMaterial({ color: 0xff3b30 });
