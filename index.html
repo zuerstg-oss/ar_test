@@ -42,7 +42,7 @@
     /* 画面下部コントロールパネル */
     #bottom-panel {
       position: absolute; bottom: 16px; left: 12px; right: 12px;
-      max-height: 58vh; overflow-y: auto;
+      max-height: 62vh; overflow-y: auto;
     }
     .btn-row { display: flex; gap: 8px; margin-top: 8px; }
     button.action-btn {
@@ -70,7 +70,7 @@
     /* 建物選択リスト */
     .model-list {
       display: flex; flex-direction: column; gap: 6px; margin-top: 8px;
-      max-height: 160px; overflow-y: auto;
+      max-height: 140px; overflow-y: auto;
     }
     .model-option {
       padding: 10px; background: #1e293b; border: 2px solid #334155;
@@ -78,6 +78,25 @@
       cursor: pointer; display: block; width: 100%;
     }
     .model-option.selected { border-color: #38bdf8; background: #0c4a6e; }
+
+    /* 外部GLBアップロードエリア */
+    .upload-box {
+      margin-top: 10px; padding: 10px; border: 2px dashed #475569;
+      border-radius: 8px; background: rgba(30, 41, 59, 0.7);
+      text-align: center; cursor: pointer; transition: border-color 0.2s, background 0.2s;
+    }
+    .upload-box.dragover {
+      border-color: #38bdf8; background: rgba(12, 74, 110, 0.6);
+    }
+    .upload-label {
+      display: flex; flex-direction: column; align-items: center; gap: 4px;
+      cursor: pointer; font-size: 13px; color: #e2e8f0;
+    }
+    .upload-btn-badge {
+      display: inline-block; padding: 6px 12px; background: #0284c7;
+      color: #fff; border-radius: 6px; font-weight: bold; font-size: 12px;
+    }
+    #glb-file-input { display: none; }
 
     /* 位置移動＆距離表示コントロール（STEP3） */
     .control-grid {
@@ -122,7 +141,7 @@
     <h1>空き地ARシミュレーター</h1>
     <p>
       1. 土地の四隅をタップして境界線を設定<br>
-      2. 配置する建物（GLB）を選択<br>
+      2. 配置する建物（GLB）を選択またはアップロード<br>
       3. 原寸大で位置調整と境界までの距離を確認
     </p>
     <button id="start-ar-btn" class="btn-primary">ARカメラを起動する</button>
@@ -167,7 +186,17 @@
 
       <!-- STEP 2: 建物選択パネル -->
       <div id="panel-step2" class="step-panel">
-        <div style="font-size:13px; font-weight:bold;">配置する3D建物（同階層の.glb）を選択</div>
+        <div style="font-size:13px; font-weight:bold;">配置する3D建物（.glb）を選択・アップロード</div>
+        
+        <!-- 外部GLBアップロードエリア -->
+        <div class="upload-box" id="glb-drop-zone">
+          <label for="glb-file-input" class="upload-label">
+            <span class="upload-btn-badge">＋ 端末から .glb をアップロード</span>
+            <span id="upload-status-text" style="font-size:11px; color:#94a3b8;">タップしてファイル選択（PCはドラッグ＆ドロップ可）</span>
+          </label>
+          <input type="file" id="glb-file-input" accept=".glb,model/gltf-binary">
+        </div>
+
         <div class="model-list" id="preset-models"></div>
         <div class="btn-row">
           <button id="back-to-step1-btn" class="action-btn btn-gray">土地設定に戻る</button>
@@ -240,7 +269,11 @@
     let landLineMesh = null;
     let buildingModel = null;
     let selectedGlbUrl = GLB_FILES[0];
+    let selectedGlbName = GLB_FILES[0];
     let buildingRotationY = 0;
+
+    // アップロードされたBlob URLの管理リスト
+    const uploadedModels = [];
 
     // 土地基準のオフセットとスケール管理
     let landCenter = new THREE.Vector3();
@@ -307,13 +340,66 @@
       scene.add(controller);
 
       initGlbModelList();
+      setupFileUpload();
       setupUIEvents();
       setupTouchDragMove();
     }
 
+    // 外部.glbファイルのアップロード処理
+    function setupFileUpload() {
+      const fileInput = document.getElementById('glb-file-input');
+      const dropZone = document.getElementById('glb-drop-zone');
+      const statusText = document.getElementById('upload-status-text');
+
+      const handleFile = (file) => {
+        if (!file) return;
+        if (!file.name.toLowerCase().endsWith('.glb')) {
+          statusText.textContent = '⚠ .glb 形式のファイルを選択してください';
+          statusText.style.color = '#f87171';
+          return;
+        }
+
+        const blobUrl = URL.createObjectURL(file);
+        uploadedModels.unshift({ name: file.name, url: blobUrl });
+
+        selectedGlbUrl = blobUrl;
+        selectedGlbName = file.name;
+
+        statusText.textContent = `選択中: ${file.name}`;
+        statusText.style.color = '#38bdf8';
+
+        renderModelButtons();
+      };
+
+      fileInput.addEventListener('change', (e) => {
+        if (e.target.files && e.target.files[0]) {
+          handleFile(e.target.files[0]);
+          // 同じファイルを再度選び直せるようにリセット
+          fileInput.value = '';
+        }
+      });
+
+      // PCブラウザ等でのドラッグ＆ドロップ対応
+      dropZone.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        dropZone.classList.add('dragover');
+      });
+      dropZone.addEventListener('dragleave', () => {
+        dropZone.classList.remove('dragover');
+      });
+      dropZone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dropZone.classList.remove('dragover');
+        if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+          handleFile(e.dataTransfer.files[0]);
+        }
+      });
+    }
+
+    let presetFilesCache = [...GLB_FILES];
+
     // 同階層の.glbファイル選択肢を構築
     async function initGlbModelList() {
-      const listContainer = document.getElementById('preset-models');
       const fileSet = new Set(GLB_FILES);
 
       // サーバーがディレクトリ一覧を返す場合は自動検出して追加
@@ -329,24 +415,38 @@
         }
       } catch (_) {}
 
-      const files = Array.from(fileSet);
+      presetFilesCache = Array.from(fileSet);
+      if (presetFilesCache.length > 0 && uploadedModels.length === 0) {
+        selectedGlbUrl = presetFilesCache[0];
+        selectedGlbName = presetFilesCache[0];
+      }
+      renderModelButtons();
+    }
+
+    // アップロード済みモデル＋プリセットモデルのボタン一覧を描画
+    function renderModelButtons() {
+      const listContainer = document.getElementById('preset-models');
       listContainer.innerHTML = '';
 
-      files.forEach((filename, idx) => {
+      const allItems = [
+        ...uploadedModels.map(m => ({ label: `📁 ${m.name}`, url: m.url, rawName: m.name })),
+        ...presetFilesCache.map(fname => ({ label: fname, url: fname, rawName: fname }))
+      ];
+
+      allItems.forEach((item) => {
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'model-option' + (idx === 0 ? ' selected' : '');
-        btn.dataset.url = filename;
-        btn.textContent = filename;
+        btn.className = 'model-option' + (selectedGlbUrl === item.url ? ' selected' : '');
+        btn.dataset.url = item.url;
+        btn.textContent = item.label;
         btn.addEventListener('click', () => {
           document.querySelectorAll('.model-option').forEach(b => b.classList.remove('selected'));
           btn.classList.add('selected');
-          selectedGlbUrl = filename;
+          selectedGlbUrl = item.url;
+          selectedGlbName = item.rawName;
         });
         listContainer.appendChild(btn);
       });
-
-      selectedGlbUrl = files[0];
     }
 
     async function startAR() {
@@ -439,7 +539,7 @@
         updateLandStatus();
       } else if (step === 2) {
         stepTitle.textContent = 'STEP 2 / 3：建物選択';
-        stepInstruction.textContent = '配置したい3D建物データ（GLB）を選んでください';
+        stepInstruction.textContent = '配置したい3D建物データ（GLB）を選択またはアップロードしてください';
         reticle.visible = false;
         setEdgeLabelsVisible(false);
       } else if (step === 3) {
@@ -451,11 +551,8 @@
 
     // 土地の基準軸ベクトル（右方向・奥方向）を取得
     function getLandAxes() {
-      // 点0(手前左) → 点1(手前右) が「右方向」
       const rightDir = new THREE.Vector3().subVectors(landPoints[1], landPoints[0]).setY(0).normalize();
-      // 点0(手前左) → 点3(奥左) が「奥方向」
       const rawBack = new THREE.Vector3().subVectors(landPoints[3], landPoints[0]).setY(0);
-      // rightDir と直交する奥方向単位ベクトルを算出
       const backDir = rawBack.clone().addScaledVector(rightDir, -rawBack.dot(rightDir)).normalize();
       return { rightDir, backDir };
     }
@@ -464,16 +561,13 @@
     function placeBuildingOnLand() {
       if (landPoints.length < 4) return;
 
-      // 4点の重心を土地の中心座標とする
       landCenter.set(0, 0, 0);
       landPoints.forEach(p => landCenter.add(p));
       landCenter.divideScalar(4);
 
-      // 手前辺（点0 → 点1）のベクトルから土地の基準角度を算出
       const frontVec = new THREE.Vector3().subVectors(landPoints[1], landPoints[0]);
       landBaseAngle = Math.atan2(frontVec.x, frontVec.z) - Math.PI / 2;
 
-      // 入力された辺の数値（デフォルト15m）と、実際の空間上の距離の比率を計算
       const inputFront = parseFloat(document.getElementById('edge-front').value) || 15;
       const inputLeft = parseFloat(document.getElementById('edge-left').value) || 15;
       const measuredFront = landPoints[0].distanceTo(landPoints[1]);
@@ -483,7 +577,6 @@
       const scaleZ = measuredLeft > 0.5 ? (measuredLeft / inputLeft) : 1.0;
       uniformScale = (scaleX + scaleZ) / 2;
 
-      // 位置オフセット初期化
       buildingOffset = { right: 0, back: 0 };
 
       if (buildingModel) {
@@ -491,14 +584,13 @@
         buildingModel = null;
       }
 
-      stepInstruction.textContent = '3Dモデルを読み込み中...';
+      stepInstruction.textContent = `「${selectedGlbName}」を読み込み中...`;
 
       loader.load(
         selectedGlbUrl,
         (gltf) => {
           buildingModel = gltf.scene;
 
-          // 回転・移動前のローカル空間でのバウンディングボックスを取得（回転しても外周が歪まないようにする）
           buildingModel.position.set(0, 0, 0);
           buildingModel.rotation.set(0, 0, 0);
           buildingModel.scale.set(1, 1, 1);
@@ -520,7 +612,7 @@
         },
         undefined,
         (err) => {
-          stepInstruction.textContent = 'モデル読込エラー: ' + selectedGlbUrl + ' が同階層に見つかりません';
+          stepInstruction.textContent = `モデル読込エラー: ${selectedGlbName} を読み込めませんでした`;
         }
       );
     }
@@ -531,7 +623,6 @@
 
       const { rightDir, backDir } = getLandAxes();
 
-      // 実寸(m)の移動量をAR空間スケールに変換して適用
       const worldOffset = new THREE.Vector3()
         .addScaledVector(rightDir, buildingOffset.right * uniformScale)
         .addScaledVector(backDir, buildingOffset.back * uniformScale);
@@ -540,10 +631,8 @@
       buildingModel.rotation.y = landBaseAngle + buildingRotationY;
       buildingModel.updateMatrixWorld(true);
 
-      // 建物の底面4隅を現在の位置・回転・スケールでワールド座標に変換
       const bCorners = localBaseCorners.map(c => c.clone().applyMatrix4(buildingModel.matrixWorld));
 
-      // 4辺（手前:0-1, 右:1-2, 奥:2-3, 左:3-0）への最短距離（実寸m換算）を計算
       const edges = [
         { key: 'front', p1: landPoints[0], p2: landPoints[1], domId: 'dist-front' },
         { key: 'right', p1: landPoints[1], p2: landPoints[2], domId: 'dist-right' },
@@ -558,14 +647,11 @@
           if (d < minWorldDist) minWorldDist = d;
         });
 
-        // AR空間距離を実寸(m)に換算
         const realMeters = uniformScale > 0 ? (minWorldDist / uniformScale) : minWorldDist;
         const formattedText = `${realMeters.toFixed(2)}m`;
 
-        // 下部パネルの数値更新
         document.getElementById(edge.domId).textContent = formattedText;
 
-        // 3D空間上の各辺の中央付近にラベル表示
         const midPoint = new THREE.Vector3().addVectors(edge.p1, edge.p2).multiplyScalar(0.5);
         midPoint.y += 0.35;
         updateEdgeLabelSprite(edge.key, formattedText, midPoint);
@@ -653,7 +739,6 @@
         prevX = e.touches[0].clientX;
         prevY = e.touches[0].clientY;
 
-        // 上にスワイプ(dy < 0)で奥へ(+)、下にスワイプ(dy > 0)で手前へ(-)
         const sensitivity = 0.015;
         buildingOffset.right += dx * sensitivity;
         buildingOffset.back -= dy * sensitivity;
